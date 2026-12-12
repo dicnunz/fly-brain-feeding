@@ -66,43 +66,80 @@ function experimentWorker(FlyBrain, FlyBody) {
   }
 }
 
-async function startExperiment() {
-  if(typeof FlyData==='undefined')throw new Error('The network file is missing. Extract the complete project first.');
-  if(typeof DecompressionStream==='undefined')throw new Error('This browser needs DecompressionStream support. Open this file in an up-to-date Chrome, Safari or Firefox.');
-  $('loading').textContent='Unpacking 127,400 neurons…';
-  await new Promise(r=>setTimeout(r,0));
-  const meta=FlyData.meta;
-  // Decode in chunks to avoid another full-length intermediate byte string.
-  const encoded=FlyData.base64;
-  const chunks=[];
-  for(let p=0;p<encoded.length;p+=1048576){
-    const text=atob(encoded.slice(p,p+1048576));
-    const bytes=new Uint8Array(text.length);for(let i=0;i<text.length;i++)bytes[i]=text.charCodeAt(i);chunks.push(bytes);
-  }
-  FlyData.base64='';
-  const buffer=await new Response(new Blob(chunks).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-  if(buffer.byteLength!==meta.uncompressedBytes)throw new Error('The network is incomplete. Download the ZIP again.');
-  if(crypto.subtle){
-    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buffer)),x=>x.toString(16).padStart(2,'0')).join('');
-    if(hash!==meta.sha256)throw new Error('Network integrity check failed. Download the ZIP again.');
-  }
-  const source=`(${experimentWorker.toString()})(${FlyBrain.toString()},${FlyBody.toString()});`;
-  const url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}));
-  worker=new Worker(url);URL.revokeObjectURL(url);
-  worker.onerror=e=>showFailure(new Error(e.message));
-  worker.onmessage=receive;
-  trialSeed=crypto.getRandomValues(new Uint32Array(1))[0];
-  worker.postMessage({type:'init',buffer,meta,seed:trialSeed},[buffer]);
-  const ids=meta.groups.mn9.map(i=>meta.neurons[i].id);
-  $('cells').replaceChildren(...ids.map((id,i)=>{
-    const span=document.createElement('span');span.textContent=`MN9 ${i+1} · ${id}`;return span;
-  }));
+const localFile = location.protocol === 'file:';
+const dropLabel = 'A held fruit fly and a sugar drop beside its mouth.';
+const fileHelp = localFile
+  ? 'Extract the complete ZIP and reopen index.html.'
+  : 'Check your connection and try again.';
+
+function readNetwork() {
+  // A classic script also works when index.html is opened without an HTTP server.
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'data/connectome.js';
+    script.onload = () => {
+      script.remove();
+      const data = globalThis.FlyData;
+      delete globalThis.FlyData;
+      if (data?.meta && data.base64) resolve(data);
+      else reject(new Error('Missing network data.'));
+    };
+    script.onerror = () => {
+      script.remove();
+      reject(new Error('The network file could not load.'));
+    };
+    document.head.append(script);
+  });
 }
+
+async function startExperiment() {
+  if ($('start').hidden) return;
+  $('start').hidden = true;
+  $('loading').classList.remove('error');
+  if (!globalThis.DecompressionStream || !globalThis.Worker) {
+    showFailure('This experiment needs a current browser with gzip decoding and web workers.', false);
+    return;
+  }
+  $('loading').textContent = localFile ? 'Reading the local network…' : 'Loading 61 MB of neural data…';
+  try {
+    const data = await readNetwork();
+    $('loading').textContent = 'Unpacking and checking the network…';
+    const buffer = await unpackNetwork(data);
+    const {meta} = data;
+    $('loading').textContent = 'Starting the simulation…';
+    const source = `(${experimentWorker.toString()})(${FlyBrain.toString()},${FlyBody.toString()});`;
+    const url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
+    try { worker = new Worker(url); }
+    finally { URL.revokeObjectURL(url); }
+    worker.onerror = () => showFailure('The simulation stopped. Try loading the experiment again.');
+    worker.onmessage = receive;
+    trialSeed = crypto.getRandomValues(new Uint32Array(1))[0];
+    worker.postMessage({type: 'init', buffer, meta, seed: trialSeed}, [buffer]);
+    if (document.hidden) worker.postMessage({type: 'pause', value: true});
+    $('cells').replaceChildren(...meta.groups.mn9.map((index, i) => {
+      const span = document.createElement('span');
+      span.textContent = `MN9 ${i + 1} · ${meta.neurons[index].id}`;
+      return span;
+    }));
+  } catch (error) {
+    console.error(error);
+    showFailure(`The network could not be loaded or verified. ${fileHelp}`);
+  }
+}
+
 function receive(e) {
   const m=e.data;
   if(m.type==='ready'){
-    ready=true;$('loading').hidden=true;for(const el of document.querySelectorAll('button,input'))el.disabled=false;
-    document.body.dataset.ready='true';return;
+    ready = true;
+    $('intro').hidden = true;
+    $('loading').textContent = '';
+    $('experiment').hidden = $('pause').hidden = false;
+    fly.tabIndex = 0;
+    fly.setAttribute('aria-label', dropLabel + ' Use the arrow keys to move the drop or Enter to touch the mouth.');
+    document.body.dataset.ready = 'true';
+    if (!localFile && document.activeElement === document.body) $('touch').focus({preventScroll: true});
+    repaint();
+    return;
   }
   if(m.type!=='state')return;
   if(m.brain.timeMs<current.brain.timeMs){
@@ -125,7 +162,8 @@ function receive(e) {
   }
   $('input-rate').textContent=m.body.rates[1]?`${m.body.rates[0]} + ${m.body.rates[1]} Hz`:`${m.body.rates[0]} Hz`;
   $('angle').textContent=`${Math.round(m.body.joints.angle)}°`;
-  $('instruction').textContent=m.body.contact?'Move the drop away to break contact.':'Drag the drop to the mouth.';
+  updateInstruction();
+  if (paused) repaint();
   document.body.dataset.contact=String(m.body.contact);
   document.body.dataset.extension=String(m.body.extension);
   document.body.dataset.timeMs=String(m.brain.timeMs);
@@ -133,37 +171,90 @@ function receive(e) {
   document.body.dataset.mn9=m.mn9.map(x=>x.spikes).join(',');
   document.body.dataset.seed=String(m.seed);
 }
-function showFailure(error) {
-  $('loading').hidden=false;$('loading').textContent=error.message;$('loading').classList.add('error');
-  for(const el of document.querySelectorAll('button,input'))el.disabled=true;
-  console.error(error);
+function showFailure(message, retry = true) {
+  ready = false;
+  worker?.terminate();
+  worker = undefined;
+  document.body.dataset.ready = 'false';
+  $('fly').removeAttribute('tabindex');
+  $('fly').setAttribute('aria-label', dropLabel);
+  $('loading').classList.add('error');
+  $('loading').textContent = message;
+  $('experiment').hidden = $('pause').hidden = true;
+  $('intro').hidden = false;
+  $('start').hidden = !retry;
+  $('load').hidden = !retry;
+  $('load').textContent = localFile ? 'Try again' : 'Try again (61 MB)';
+  paused = false;
+  $('pause').textContent = 'Pause';
+  for (const id of ['bitter', 'taste', 'motor']) $(id).checked = false;
 }
-function sendDrop(x,y) {
-  previewBody.drop={...previewBody.drop,x,y};current.body.drop={...previewBody.drop};
-  worker?.postMessage({type:'drop',x,y});
+
+function sendDrop(x, y) {
+  x = Math.max(-160, Math.min(205, x));
+  y = Math.max(-90, Math.min(125, y));
+  previewBody.drop = {...previewBody.drop, x, y};
+  current.body.drop = {...previewBody.drop};
+  worker.postMessage({type: 'drop', x, y});
+  repaint();
 }
-function controls() {worker?.postMessage({type:'controls',bitter:$('bitter').checked,taste:$('taste').checked,motor:$('motor').checked});}
-for(const id of ['bitter','taste','motor'])$(id).onchange=controls;
-$('touch').onclick=()=>sendDrop(105,23);
-$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'Resume':'Pause';worker?.postMessage({type:'pause',value:paused});};
-$('reset').onclick=()=>{
-  for(const id of ['bitter','taste','motor'])$(id).checked=false;
+
+function updateInstruction() {
+  let text = 'Drag the drop to the mouth or choose “Touch mouth”.';
+  if (paused) text = 'Paused. Resume to see the effect of your changes.';
+  else if (contactOn) {
+    if ($('taste').checked) text = 'Taste input is blocked. Watch the remaining activity decay.';
+    else if ($('motor').checked) text = 'MN9 is silent. Compare the taste input and joint angle.';
+    else if ($('bitter').checked) text = 'Switch off “Add bitter” to compare MN9 activity.';
+    else text = 'Choose “Add bitter” and watch the two MN9 firing rates.';
+  }
+  if ($('instruction').textContent !== text) $('instruction').textContent = text;
+}
+
+function controls() {
+  worker.postMessage({type:'controls',bitter:$('bitter').checked,taste:$('taste').checked,motor:$('motor').checked});
+  updateInstruction();
+}
+for (const id of ['bitter','taste','motor']) $(id).onchange = controls;
+$('touch').onclick = () => sendDrop(105,23);
+$('pause').onclick = () => {
+  paused = !paused;
+  $('pause').textContent = paused ? 'Resume' : 'Pause';
+  worker.postMessage({type:'pause',value:paused});
+  updateInstruction();
+  repaint();
+};
+$('reset').onclick = () => {
+  for (const id of ['bitter','taste','motor']) $(id).checked=false;
   trialSeed=crypto.getRandomValues(new Uint32Array(1))[0];
   worker.postMessage({type:'reset',seed:trialSeed});
   rasterEvents=[];previewBody=new FlyBody();
 };
 document.addEventListener('visibilitychange',()=>worker?.postMessage({type:'pause',value:document.hidden||paused}));
-let drag=false;
-$('fly').addEventListener('pointerdown',e=>{
-  if(!ready)return;const r=$('fly').getBoundingClientRect();const p=drawing.point(e.clientX-r.left,e.clientY-r.top);
-  if(Math.hypot(p.x-current.body.drop.x,p.y-current.body.drop.y)<current.body.drop.radius+18){drag=true;$('fly').setPointerCapture(e.pointerId);}
+
+const fly = $('fly');
+function pointerPosition(event) {
+  const rect = fly.getBoundingClientRect();
+  return drawing.point(event.clientX - rect.left, event.clientY - rect.top);
+}
+fly.addEventListener('pointerdown', event => {
+  if (!ready || !event.isPrimary || event.button !== 0) return;
+  const point = pointerPosition(event);
+  const drop = current.body.drop;
+  fly.setPointerCapture(event.pointerId);
+  // A single click or tap also moves the drop without a dragging gesture.
+  if (Math.hypot(point.x - drop.x, point.y - drop.y) > drop.radius) sendDrop(point.x, point.y);
 });
-$('fly').addEventListener('pointermove',e=>{if(!drag)return;const r=$('fly').getBoundingClientRect();const p=drawing.point(e.clientX-r.left,e.clientY-r.top);sendDrop(Math.max(-160,Math.min(205,p.x)),Math.max(-90,Math.min(125,p.y)));});
-for(const name of ['pointerup','pointercancel'])$('fly').addEventListener(name,()=>drag=false);
-$('fly').addEventListener('keydown',e=>{
-  if(!ready)return;if(e.key==='Enter'){e.preventDefault();sendDrop(105,23);return;}
+fly.addEventListener('pointermove', event => {
+  if (!ready || !event.isPrimary || !fly.hasPointerCapture(event.pointerId)) return;
+  const point = pointerPosition(event);
+  sendDrop(point.x, point.y);
+});
+fly.addEventListener('keydown', e => {
+  if (!ready) return;
+  if (e.key === 'Enter') { e.preventDefault(); sendDrop(105,23); return; }
   const d={ArrowLeft:[-4,0],ArrowRight:[4,0],ArrowUp:[0,-4],ArrowDown:[0,4]}[e.key];
-  if(d){e.preventDefault();sendDrop(current.body.drop.x+d[0],current.body.drop.y+d[1]);}
+  if (d) { e.preventDefault(); sendDrop(current.body.drop.x+d[0], current.body.drop.y+d[1]); }
 });
 function drawRaster() {
   const canvas=$('raster'),r=canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
@@ -173,24 +264,40 @@ function drawRaster() {
   c.font='11px -apple-system,sans-serif';c.fillStyle='#676459';
   const rows=[['Sugar · 21 cells',25],['Bitter · 21 cells',62],['MN9 1',98],['MN9 2',120]];
   for(const [label,y]of rows){c.fillText(label,0,y);c.strokeStyle='#e2dfd5';c.beginPath();c.moveTo(left,y);c.lineTo(r.width,y);c.stroke();}
-  c.fillStyle='#6f765a';
+  const counts = [0, 0, 0, 0];
   for(const [t,row]of rasterEvents){const x=left+(t-now+2000)/2000*span;let y;
+    counts[row < 21 ? 0 : row < 42 ? 1 : row - 40]++;
     if(row<21)y=12+row*1.25;else if(row<42)y=49+(row-21)*1.25;else y=row===42?92:114;
     c.fillStyle=row<21?'#6f765a':row<42?'#8e7964':'#914535';c.fillRect(x,y,.9,row<42?1.3:9);
   }
-  c.fillStyle='#817c70';c.fillText('−2 s',left,146);c.textAlign='right';c.fillText('now',r.width,146);c.textAlign='left';
+  const description = `Simulated spikes over the last two seconds. Sugar ${counts[0]}, bitter ${counts[1]}, first MN9 ${counts[2]}, second MN9 ${counts[3]}.`;
+  if (canvas.getAttribute('aria-label') !== description) canvas.setAttribute('aria-label', description);
+  c.fillStyle='#635f55';c.fillText('−2 s',left,146);c.textAlign='right';c.fillText('now',r.width,146);c.textAlign='left';
   const quant=(arr,q)=>{const a=[...arr].sort((a,b)=>a-b);return a[Math.floor((a.length-1)*q)]||0;};
   const work=workerSamples.filter(x=>x.simMs>0);
   const ratio=work.reduce((a,x)=>a+x.computeMs,0)/Math.max(1,work.reduce((a,x)=>a+x.simMs,0));
   const memory=current.memoryBytes?`${(current.memoryBytes/1048576).toFixed(1)} MiB network + state (estimate)`:'loading';
   $('performance').textContent=`${(current.brain.timeMs/1000).toFixed(1)} s simulated · seed ${trialSeed} · frame p95 ${quant(frames,.95).toFixed(1)} ms · drawing p95 ${quant(renderTimes,.95).toFixed(2)} ms · neural + body compute ${(ratio*100).toFixed(1)}% of simulated time · ${memory}`;
 }
-function frame(t) {
-  if(lastFrame&&t-lastFrame<250){frames.push(t-lastFrame);if(frames.length>600)frames.shift();}lastFrame=t;
-  const start=performance.now();drawing.draw(current.body,contactOn);
-  renderTimes.push(performance.now()-start);if(renderTimes.length>600)renderTimes.shift();
-  if($('inspect').open&&++framesSinceRaster%3===0)drawRaster();
-  requestAnimationFrame(frame);
+let frameRequest;
+function repaint() {
+  if (frameRequest === undefined) frameRequest = requestAnimationFrame(frame);
 }
-new ResizeObserver(()=>drawing.resize()).observe($('stage'));
-requestAnimationFrame(frame);
+function frame(t) {
+  frameRequest = undefined;
+  if (lastFrame && t-lastFrame < 250) { frames.push(t-lastFrame); if (frames.length > 600) frames.shift(); }
+  lastFrame = t;
+  const start = performance.now();
+  drawing.draw(current.body, contactOn);
+  if (!ready) return;
+  renderTimes.push(performance.now()-start);
+  if (renderTimes.length > 600) renderTimes.shift();
+  if ($('inspect').open && (paused || ++framesSinceRaster % 3 === 0)) drawRaster();
+  if (!paused) repaint();
+}
+new ResizeObserver(() => { drawing.resize(); repaint(); }).observe($('stage'));
+$('inspect').addEventListener('toggle', repaint);
+$('load').onclick = startExperiment;
+repaint();
+if (localFile) startExperiment();
+else $('load').hidden = false;

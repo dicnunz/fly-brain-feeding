@@ -84,11 +84,14 @@ class FlyDrawing {
     const d=body.drop;
     this.line([[d.x+d.radius-1,d.y-7],[d.x+111,d.y-7]],'#c9d0cc',1);
     this.line([[d.x+d.radius-1,d.y+7],[d.x+111,d.y+7]],'#c9d0cc',1);
-    this.ellipse(d.x,d.y,d.radius,d.radius,'rgba(207,222,215,.22)',0,active?'#7d9287':'#9eada5');
+    c.lineWidth=Math.max(1,1.25/this.scale);
+    this.ellipse(d.x,d.y,d.radius,d.radius,'rgba(207,222,215,.22)',0,active?'#456757':'#698171');
     c.beginPath();c.arc(d.x-2,d.y-2,d.radius-5,3.6,4.8);c.strokeStyle='rgba(255,255,255,.95)';c.lineWidth=2;c.stroke();
     if(body.contact)this.ellipse(tip.x,tip.y,2,2,'#526d5d');
-    c.fillStyle='#77786a';c.font='7px -apple-system, sans-serif';c.textAlign='center';c.fillText('labellar contact',104,121);
-    this.line([[103,112],[tip.x,tip.y+10]],'#c5c1b4',.55);
-    c.fillStyle='#898577';c.textAlign='left';c.fillText('held specimen · lateral view',-166,121);
+    // Keep labels legible when the specimen scales down on a phone.
+    c.fillStyle='#635f55';c.font=`${12/this.scale}px -apple-system, sans-serif`;
+    c.textAlign='center';c.fillText('Labellum',104,121);
+    this.line([[103,121-13/this.scale],[tip.x,tip.y+10]],'#c5c1b4',.55);
+    c.textAlign='left';c.fillText(this.width < 400 ? 'Held fly' : 'Held fly, lateral view',-166,121);
   }
 }

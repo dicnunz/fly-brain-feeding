@@ -1,10 +1,14 @@
 # Validation
 
-Recorded 12 September 2026 on an Apple M3 MacBook Air with 16 GB RAM. These checks concern this computational implementation. They do not establish biological accuracy beyond the cited experimental relationships.
+## Browser checks for v1.1.0
+
+The first view draws the fly without fetching the 61 MB network. After selecting **Load experiment**, checks covered sugar contact, bitter input, silencing MN9 and resetting a paused trial. Layout checks covered desktop and phone widths. [Two unpacker tests](../tests/unpack.test.cjs) cover gzip decoding, size and SHA-256 verification. The network, equations and worker update loop are unchanged.
+
+The timing and memory figures below are from [v1.0.1](https://github.com/dicnunz/fly-brain-feeding/tree/v1.0.1) on 12 September 2026, on an Apple M3 MacBook Air with 16 GB RAM.
 
 ## Data and solver
 
-`node --test tests/*.test.cjs` runs 15 dependency-free tests against the bundled, complete graph.
+Run `node --test tests/*.test.cjs` with Node.js 22 or later. The original 15 tests include small numerical fixtures and whole-network checks.
 
 - Every packed neuron ID, signed connection count, target and CSR offset was compared with the pinned source files. No edges were removed. The original source file hashes also match the authors’ Edmond archive.
 - The unpacked 89,651,872-byte payload has SHA-256 `d369e346db7ab655be4edbb3abeb8cf9473f622a6f83b6e4dc1bab922990c9c3`. Tests check it, and browsers with Web Crypto verify it during startup.
@@ -28,7 +32,7 @@ A stationary droplet at the contact boundary changes contact 13 times in a three
 
 Repeated seeds reproduce the complete tested body/neural trace; differing seeds produce different realizations. Twenty simulated seconds of the boundary-contact loop remain finite and bounded, with 70 contact transitions and 159,172 network spikes. A separate 20-second whole-network stress test alternates maximum sugar and sugar-plus-bitter input, producing 346,021 spikes with finite state across all 127,400 neurons.
 
-## Browser interaction and performance
+## Browser interaction and performance in v1.0.1
 
 The local browser experiment was exercised for more than four simulated minutes with sustained sugar, sugar-plus-bitter, sensory blockade, MN9 clamp, direct droplet dragging, pause/resume and the spike inspector. No console errors were observed. The final mechanical intervention was then reloaded and retested. The neural solver and graph were unchanged by that correction.
 
@@ -50,12 +54,12 @@ The browser remained responsive while running at approximately real time. These 
 
 There is no WebGPU/WebGL simulation or remote inference. Canvas drawing time is measured; GPU composition time and total browser-process memory were not independently measured. Main-context heap figures do not include the worker’s full memory. The packed graph is transferred to the worker once; subsequent messages carry small state summaries and observed spike events, never the entire network. Serialization overhead is included in browser CPU observations but was not isolated as a separate benchmark.
 
-## Publication checks
+## Publication checks for v1.0.1
 
 The public GitHub Pages version was loaded and interacted with: sugar activated MN9 and extended the joint; bitter coactivation suppressed both. All 15 tests also passed in a fresh GitHub clone and in GitHub Actions. Repository files were compared by hash with the local publication set, including the complete neural data and preview image. The downloadable ZIP was downloaded through its public release URL and matched the local archive's SHA-256. Archive CRCs and every contained file were checked. Its extracted contents were independently opened over local HTTP and exercised, including a paused reset that cleared all displayed counters.
 
 ## Boundaries
 
-The browser automation tool rejects local `file:` URLs. Direct double-click execution was therefore not verified, and no alternate browser or security workaround was used. The runtime uses ordinary local scripts, built-in gzip decoding and a Blob worker so it is designed to work without a server. Automated runtime checks use HTTP. Safari and Firefox execution were not tested.
+The verified local path uses HTTP. Direct opening via `file:`, Safari and Firefox remain untested.
 
 Browser rendering and neural/physical causality are distinct checks. The drawing is an anatomical illustration, with fixed legs and wings and moving mouthparts. Its proportions, mechanics and contact geometry have not been fitted to tracked animal motion. No accessibility certification, full physiological fidelity, ingestion, locomotion or whole-animal reconstruction is claimed.
